@@ -67,7 +67,15 @@ def ensure_data(roll, base):
     return dest
 
 
-def main(roll='42', base=Path('data')):
+def main(roll=None, base=None):
+    if roll is None:
+        script_folder = Path(__file__).resolve().parent.name
+        roll = script_folder.removeprefix('roll_') if script_folder.startswith('roll_') else '42'
+    if base is None:
+        # This script lives in data/roll_<roll>, so its parent is the data folder.
+        base = Path(__file__).resolve().parent.parent
+    else:
+        base = Path(base).resolve()
     folder = ensure_data(roll, base)
     sales = pd.read_csv(folder / 'sales.csv')
     products = pd.read_csv(folder / 'products.csv')
@@ -146,11 +154,62 @@ def main(roll='42', base=Path('data')):
     print('M05 region totals INR:',region_totals.to_dict())
     print('M05 pivot total INR:',int(pivot.to_numpy().sum()))
     print('M05 saved:',target)
-    return grouped, pivot
+    return folder, grouped, pivot
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--roll',default='42')
+    parser.add_argument('--roll', default=None)
     args = parser.parse_args()
-    main(args.roll)
+    folder, grouped, pivot = main(args.roll)
+
+
+def run_ipl(folder):
+    innings = pd.read_csv(folder / "ipl_innings.csv")
+    players = pd.read_csv(folder / "ipl_players.csv")
+    print(innings.shape)
+    print(players.shape)
+
+    assert players["player_id"].is_unique, "Duplicate player_id found in ipl_players.csv"
+
+    merged = innings.merge(
+        players[["player_id", "player_name", "team"]],
+        on="player_id",
+        how="left",
+        validate="many_to_one",
+    )
+
+    assert len(merged) == len(innings), "Row count changed after merge"
+    unmatched = merged[merged["player_name"].isna() | merged["team"].isna()]
+    assert unmatched.empty, f"Unmatched players found:\n{unmatched[['match_id', 'player_id']].drop_duplicates()}"
+
+    player_totals = (
+        merged.groupby(["team", "player_id", "player_name"], as_index=False, dropna=False)
+        .agg(total_runs=("runs", "sum"))
+    )
+    print("\nPlayer total count:", len(player_totals))
+    print(player_totals)
+
+    sample_id = player_totals.loc[0, "player_id"]
+    print(f"\nSource innings for player_id = {sample_id}:")
+    print(merged[merged["player_id"] == sample_id][["match_id", "player_id", "player_name", "runs"]])
+    print("Sum of runs:", merged.loc[merged["player_id"] == sample_id, "runs"].sum())
+
+    top_per_team = (
+        player_totals.sort_values(
+            by=["team", "total_runs", "player_id"],
+            ascending=[True, False, True],
+        )
+        .groupby("team", as_index=False)
+        .first()
+        .sort_values("team")
+        .reset_index(drop=True)
+    )
+
+    print("\nTop run-scorer per team:")
+    print(top_per_team)
+    return player_totals, top_per_team
+
+
+if __name__ == '__main__':
+    run_ipl(folder)
